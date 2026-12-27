@@ -27,12 +27,18 @@ benchmark() {
   adb logcat -c
   local since
   since="$(adb shell "date '+%m-%d %H:%M:%S.%3N'" | tr -d '\r')"
-  adb shell pm path org.aotc.timing
-  adb shell am start -W --user 0 -n org.aotc.timing/.Main || {
-    adb shell dumpsys package org.aotc.timing > "evidence/package-$1.txt"
-    adb logcat -t "$since" > "evidence/launch-$1.log"
+  timeout 15 adb shell pm path org.aotc.timing
+  local started=0
+  for _ in {1..3}; do
+    if timeout 30 adb shell am start -W --user 0 -n org.aotc.timing/.Main; then started=1; break; fi
+    timeout 15 adb shell am force-stop org.aotc.timing || true
+    sleep 2
+  done
+  if [[ $started != 1 ]]; then
+    timeout 15 adb shell dumpsys package org.aotc.timing > "evidence/package-$1.txt" || true
+    adb logcat -t "$since" > "evidence/launch-$1.log" || true
     return 1
-  }
+  fi
   for _ in {1..25}; do
     sleep 1
     adb logcat -t "$since" -v raw -s AotcTiming:I > "evidence/timing-$1.txt"
@@ -44,7 +50,7 @@ benchmark() {
   if [[ ${AOTC_EXTENDED:-0} == 1 ]]; then
     adb shell am force-stop org.aotc.timing
     adb logcat -c
-    adb shell am start -W --user 0 -n org.aotc.timing/.Main --ez suite true
+    timeout 30 adb shell am start -W --user 0 -n org.aotc.timing/.Main --ez suite true
     for _ in {1..35}; do
       sleep 1
       adb logcat -d -v raw -s AotcSuite:I > "evidence/suite-$1.txt"

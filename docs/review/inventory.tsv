@@ -405,7 +405,7 @@ tests/store/probe.sh	source	6d81499e6e22ca9a016c9ba9ae11d5db930659ca	36	36
 tests/store/reader.py	source	43f090e8d9ad95dd99e6fd4e1249b25f70390473	162	162
 tests/store/replay_daily.py	source	20789194bf07363325a24c3898535d1216ffc6a9	104	104
 tests/store/report.py	source	98f91499e8ae772a899bcb00751ecc67d12c43fa	223	51
-tests/store/run.sh	source	e5f7b2d0144a239b0896291044055dbd0b1e916d	138	42
+tests/store/run.sh	source	48f9335eb3eea53ffbbd5644ab2115e52da8c912	144	0
 tests/store/start-avd.sh	source	1cdf34c14e7d20b17274249727be8359ebcc0816	29	29
 tests/store/startup.tsv	data	650c40e2999d72ddcf88a34b7804e0924ff18b94	34	0
 tests/store/suite.py	source	2aacb2c22a57ed5bb702e8652565882d6936f3d0	223	223
