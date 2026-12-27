@@ -30,7 +30,59 @@ concurrency:
 permissions:
   contents: read
 jobs:
+  build:
+    name: Build bridge
+    runs-on: ubuntu-24.04
+    timeout-minutes: 36
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Prepare pinned sources and NDK
+        run: |
+          set -euxo pipefail
+          git init -q ScarletNX
+          git -C ScarletNX fetch -q --depth=1 https://github.com/scarletnx/ScarletNX.git 0f247545850ba123ba0e30045d08fa2c74bbc99e
+          git -C ScarletNX checkout -q FETCH_HEAD
+          echo "AOTC_WORK=$PWD" >> "$GITHUB_ENV"
+          echo "NDK=$ANDROID_HOME/ndk/26.3.11579264" >> "$GITHUB_ENV"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;26.3.11579264' >sdk.log 2>&1 || { tail -c 900 sdk.log; exit 1; }
+      - name: Build graphics inputs and all engine objects
+        run: |
+          set -eu
+          tc="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+          python3 scripts/jni_calls.py "$tc/bin/x86_64-linux-android26-clang" "$tc/sysroot/usr/include/jni.h" "$RUNNER_TEMP/jni_calls.inc"
+          python3 tests/jni_table.py "$tc/sysroot/usr/include/jni.h" "$RUNNER_TEMP/jni_calls.inc"
+          clang --version
+          cmake --version
+          bash scripts/prepare_gfx.sh
+          if ! bash scripts/build.sh; then
+            tail -90 scripts/build.log
+            for err in official/nb/full_objs/*.o.err official/nb/out/*.o.err; do
+              if [ -s "$err" ]; then echo "$err"; head -10 "$err"; fi
+            done
+            exit 1
+          fi
+          grep 'warning:' scripts/build.log | LC_ALL=C sort -u || true
+          tail -36 scripts/build.log
+          cd out
+          sha256sum libaotc.so aotc-prepare | tee SHA256SUMS
+          readelf -d libaotc.so | grep NEEDED
+          nm -D --defined-only libaotc.so > exports.txt
+          grep -E ' NativeBridgeItf$' exports.txt
+          grep -E ' aotc_translation_stats$' exports.txt
+          grep -E ' aotc_fallback_count$' exports.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aotc-x86_64
+          path: |
+            out/libaotc.so
+            out/aotc-prepare
+            out/SHA256SUMS
+          if-no-files-found: error
   apps:
+    name: Store apps (${{ matrix.system }}, shard ${{ matrix.shard }})
+    needs: build
     runs-on: ubuntu-24.04
     env:
       CORPUS: ${{ inputs.corpus || 'android11' }}
@@ -51,11 +103,14 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Verify the packaged bridge
+      - uses: actions/download-artifact@v5
+        with:
+          name: aotc-x86_64
+          path: smoke
+      - name: Verify the built bridge
         run: |
-          (cd prebuilt && sha256sum -c SHA256SUMS)
-          mkdir smoke
-          cp prebuilt/libaotc.so prebuilt/bin/aotc-prepare smoke/
+          (cd smoke && sha256sum -c SHA256SUMS)
+          chmod +x smoke/aotc-prepare
       - name: Fetch pinned store APKs
         env:
           SHARD: ${{ matrix.shard }}
@@ -134,3 +189,12 @@ jobs:
           path: smoke/evidence/
           if-no-files-found: warn
           retention-days: 7
+      - name: Write store summary
+        if: always()
+        run: |
+          {
+            echo "### Store comparison · ${{ matrix.system }} shard ${{ matrix.shard }}"
+            echo ""
+            echo "- Result: ${{ job.status }}"
+            echo "- Corpus: ${{ env.CORPUS }}"
+          } >> "$GITHUB_STEP_SUMMARY"

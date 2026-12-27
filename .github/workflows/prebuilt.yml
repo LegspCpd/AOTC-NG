@@ -9,14 +9,15 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  android:
+  check:
+    name: Check source
     runs-on: ubuntu-24.04
-    timeout-minutes: 36
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Prepare pinned sources and check scripts
+      - name: Check source, scripts and offline tests
         run: |
           set -euxo pipefail
           python3 scripts/verify_logic.py
@@ -44,9 +45,6 @@ jobs:
             tests/format_args.c engine/src/android/bridge/args.c -o "$RUNNER_TEMP/format-args"
           "$RUNNER_TEMP/format-args"
           for f in scripts/*.sh engine/src/android/tests/apk/*.sh tests/*.sh tests/store/*.sh prebuilt/scripts/*.sh; do bash -n "$f"; done
-          echo "AOTC_WORK=$PWD" >> "$GITHUB_ENV"
-          echo "NDK=$ANDROID_HOME/ndk/26.3.11579264" >> "$GITHUB_ENV"
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;26.3.11579264' >sdk.log 2>&1 || { tail -c 900 sdk.log; exit 1; }
       - name: Run offline Python tests and replays
         run: |
           set -euxo pipefail
@@ -60,6 +58,33 @@ jobs:
           python3 tests/store/call_bench.py --long docs/measurements/calls-cpu-3dc6ce9.tsv
           python3 tests/store/call_bench.py --long docs/measurements/calls-first-3dc6ce9.tsv
           python3 tests/store/call_bench.py --long docs/measurements/calls-second-3dc6ce9.tsv
+      - name: Write source check summary
+        if: always()
+        run: |
+          {
+            echo "### Source checks"
+            echo ""
+            echo "- Result: ${{ job.status }}"
+            echo "- Checked source, scripts, C unit tests, review inventory, offline Python tests, measurement replays and shell syntax."
+          } >> "$GITHUB_STEP_SUMMARY"
+  build:
+    name: Build bridge
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 36
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Prepare pinned sources and NDK
+        run: |
+          set -euxo pipefail
+          git init -q ScarletNX
+          git -C ScarletNX fetch -q --depth=1 https://github.com/scarletnx/ScarletNX.git 0f247545850ba123ba0e30045d08fa2c74bbc99e
+          git -C ScarletNX checkout -q FETCH_HEAD
+          echo "AOTC_WORK=$PWD" >> "$GITHUB_ENV"
+          echo "NDK=$ANDROID_HOME/ndk/26.3.11579264" >> "$GITHUB_ENV"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;26.3.11579264' >sdk.log 2>&1 || { tail -c 900 sdk.log; exit 1; }
       - name: Build graphics inputs and all engine objects
         run: |
           set -eu
@@ -112,8 +137,26 @@ jobs:
             audit/**/*.txt
             scripts/build.log
           retention-days: 4
+      - name: Write build summary
+        if: always()
+        run: |
+          {
+            echo "### Built bridge"
+            echo ""
+            echo "- Result: ${{ job.status }}"
+            if [ -f out/SHA256SUMS ]; then
+              echo "- Artifacts:"
+              echo '```'
+              cat out/SHA256SUMS
+              echo '```'
+            fi
+            if [ -f scripts/build.log ]; then
+              echo "- Compiler warnings: $(grep -c 'warning:' scripts/build.log || true)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
   probe:
-    needs: android
+    name: Test built bridge (API ${{ matrix.api }})
+    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -128,15 +171,22 @@ jobs:
         with:
           name: aotc-x86_64
           path: out
+      - name: Verify built artifact and audit HLE index
+        run: |
+          set -euxo pipefail
+          (cd out && sha256sum -c SHA256SUMS)
+          python3 -m pip install --quiet --disable-pip-version-check --break-system-packages pyelftools
+          mkdir -p audit
+          python3 scripts/audit_hle.py audit/hle.tsv --bridge out/libaotc.so | tee audit/hle.txt
+          ! grep -q '^duplicate ' audit/hle.txt
       - name: Select the pinned NDK
         run: echo "NDK=$ANDROID_HOME/ndk/26.3.11579264" >> "$GITHUB_ENV"
       - name: Exercise APK, JNI and NativeActivity on Android x86_64
         run: |
-          set -eu
+          set -euo pipefail
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
           target=android-${{ matrix.api }}
           image="system-images;$target;google_apis;x86_64"
-          (cd out && sha256sum -c SHA256SUMS)
           sdkmanager --install "ndk;26.3.11579264" "platforms;android-34" "build-tools;34.0.0" "emulator" "$image" >sdk.log 2>&1 || { tail -c 1200 sdk.log; exit 1; }
           sudo setfacl -m "u:$USER:rw" /dev/kvm
           export ANDROID_AVD_HOME="$PWD/smoke/avd"
@@ -161,9 +211,39 @@ jobs:
             -v "$ANDROID_HOME:$ANDROID_HOME:ro" -e ANDROID_HOME -e NDK \
             -v "$JAVA_HOME:$JAVA_HOME:ro" -e JAVA_HOME \
             -v "$PWD/smoke:$PWD/smoke" -w "$PWD/smoke" -e ANDROID_AVD_HOME \
-            bridge-ci bash probe.sh
-
+            bridge-ci bash probe.sh 2>&1 | tee probe.log
+      - name: Upload probe evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.api }}
+          path: |
+            probe.log
+            audit/hle.tsv
+            audit/hle.txt
+            smoke/evidence/
+            smoke/emulator.log
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Write probe summary
+        if: always()
+        run: |
+          {
+            echo "### Built bridge probe · API ${{ matrix.api }}"
+            echo ""
+            echo "- Result: ${{ job.status }}"
+            if [ -f audit/hle.txt ]; then
+              echo "- HLE audit: $(head -1 audit/hle.txt)"
+            fi
+            if [ -f probe.log ]; then
+              echo ""
+              echo '```'
+              grep -E 'Testing .* code cache|AotcProbe.*(PASS|FAIL)|hybrid fills=|media track=|pcm|\[missing\]' probe.log | tail -40 || true
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
   package:
+    name: Verify package
     needs: probe
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -189,3 +269,12 @@ jobs:
           name: full-prebuilt
           path: out/prebuilt.zip
           if-no-files-found: error
+      - name: Write package summary
+        if: always()
+        run: |
+          {
+            echo "### Package verification"
+            echo ""
+            echo "- Result: ${{ job.status }}"
+            echo "- \`prebuilt.zip\` matches the tested \`libaotc.so\` and \`aotc-prepare\`."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -18,7 +18,7 @@ sha256sum out/libaotc.so out/prebuilt.zip
 
 `prepare_gfx.sh` verifies and stages volk and Vulkan-Headers, compiles eight shaders and generates a minimal SDL adapter. `build.sh` copies and verifies bridge sources before calling `rebuild_official_engine.sh`. That script generates an EGL/GLES interface list from the NDK, compiles the core and bridge with NDK Clang, links libdeflate statically and checks the ELF output. See `scripts/build.log` for details.
 
-The [prebuilt workflow](../.github/workflows/prebuilt.yml) runs automatically on every push and pull request, and can also be dispatched manually. It runs the build, emulator probe and static checks. Its `full-prebuilt` artifact contains `prebuilt.zip`. The archive includes the new bridge, the checked-in guest files, device scripts and a fresh manifest. Guest binaries are copied, not rebuilt. Local packaging leaves the checkout untouched. Verify the unpacked directory with `sha256sum -c SHA256SUMS`.
+The [prebuilt workflow](../.github/workflows/prebuilt.yml) runs automatically on every push and pull request, and can also be dispatched manually. It first checks the source and offline tests, then builds the bridge and `aotc-prepare`, runs the emulator probes on three Android API levels and the HLE audit against the built artifact, and finally verifies that `prebuilt.zip` matches the tested binaries. Its `full-prebuilt` artifact contains `prebuilt.zip`. The archive includes the new bridge, the checked-in guest files, device scripts and a fresh manifest. Guest binaries are copied, not rebuilt. Local packaging leaves the checkout untouched. Verify the unpacked directory with `sha256sum -c SHA256SUMS`.
 
 ## Preparing objects before launch
 

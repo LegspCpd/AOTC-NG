@@ -43,9 +43,9 @@ python3 tests/store/daily_matrix.py baseline 277bba41be4d217fb2579db95fdb9f4cd23
 
 [审查记录与故障证据](../../docs/review/README.md)
 
-每次推送都会在 GitHub Actions 自动运行 [Isolated store APK comparison](../../.github/workflows/compatibility.yml)，也可手动触发并选择样本。默认测试 Android 11，分 16 组。选择 `yingyongbao` 可在 Android 16 QPR2 和 17 上分组测试。宿主下载并核对安装包，默认在断网 Docker 容器内运行应用。需要 Linux、KVM 和兼容的 Android SDK。
+每次推送都会在 GitHub Actions 自动运行 [Isolated store APK comparison](../../.github/workflows/compatibility.yml)，也可手动触发并选择样本。工作流先从当前提交构建桥接库，再用构建产物测试商店应用。默认测试 Android 11，分 16 组。选择 `yingyongbao` 可在 Android 16 QPR2 和 17 上分组测试。宿主下载并核对安装包，默认在断网 Docker 容器内运行应用。需要 Linux、KVM 和兼容的 Android SDK。
 
-The workflow runs automatically on every push and can also be dispatched manually on GitHub Actions. Each shard starts its own Google APIs x86-64 AVD inside a Docker container with networking disabled by default. Package downloads run on the host. Use only disposable runners with KVM. Do not point the driver at a personal device.
+The workflow runs automatically on every push and can also be dispatched manually on GitHub Actions. It builds the bridge from the current commit and tests the built artifact against the store apps. Each shard starts its own Google APIs x86-64 AVD inside a Docker container with networking disabled by default. Package downloads run on the host. Use only disposable runners with KVM. Do not point the driver at a personal device.
 
 ## 应用宝 · YingYongBao
 
