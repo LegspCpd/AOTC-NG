@@ -150,7 +150,7 @@ docs/measurements/workloads-be06192.tsv	data	5687303e5aef944f3c4b659e20fdd7e92fe
 docs/measurements/yingyongbao.tsv	data	39096f03a4bb18f41f4133af50e7a1d6bf1feeb1	274	0
 docs/review/README.en.md	documentation	6542ef709d22e4246405ba1971456f37e315b4f4	28	0
 docs/review/README.md	documentation	eef5e31b346ab59fcca5c0e0e7b873f1706e6eea	37	0
-docs/review/ledger.tsv	data	e4f27ea91d04da9d25692836f133b30add126559	204	0
+docs/review/ledger.tsv	data	1e04106de35f513e31ee82c7ca47d75a5e7f05c4	205	0
 docs/review/round-1.en.md	documentation	c84dee203ad8b6dccdcbada147e785ad8ae3e997	73	0
 docs/review/round-1.md	documentation	522cdba43cc9219cc244f5e3236e107565f005c3	73	0
 docs/review/round-2.en.md	documentation	606c87e8b354855f511f7ed939df2e824648d4a8	98	0
@@ -405,7 +405,7 @@ tests/store/probe.sh	source	6d81499e6e22ca9a016c9ba9ae11d5db930659ca	36	36
 tests/store/reader.py	source	43f090e8d9ad95dd99e6fd4e1249b25f70390473	162	162
 tests/store/replay_daily.py	source	20789194bf07363325a24c3898535d1216ffc6a9	104	104
 tests/store/report.py	source	98f91499e8ae772a899bcb00751ecc67d12c43fa	223	51
-tests/store/run.sh	source	48f9335eb3eea53ffbbd5644ab2115e52da8c912	144	0
+tests/store/run.sh	source	48f9335eb3eea53ffbbd5644ab2115e52da8c912	144	13
 tests/store/start-avd.sh	source	1cdf34c14e7d20b17274249727be8359ebcc0816	29	29
 tests/store/startup.tsv	data	650c40e2999d72ddcf88a34b7804e0924ff18b94	34	0
 tests/store/suite.py	source	2aacb2c22a57ed5bb702e8652565882d6936f3d0	223	223
