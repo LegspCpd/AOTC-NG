@@ -1,5 +1,6 @@
 name: Isolated store APK comparison
 on:
+  push:
   workflow_dispatch:
     inputs:
       corpus:
@@ -23,26 +24,29 @@ on:
         description: Allow ordinary privacy prompts for the selected store apps (including online tests)
         type: boolean
         default: false
+concurrency:
+  group: compatibility-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
   apps:
     runs-on: ubuntu-24.04
     env:
-      CORPUS: ${{ inputs.corpus }}
-      AOTC_PREPARE: ${{ inputs.prepare && inputs.corpus == 'daily120' && '1' || '0' }}
+      CORPUS: ${{ inputs.corpus || 'android11' }}
+      AOTC_PREPARE: ${{ inputs.prepare && (inputs.corpus || 'android11') == 'daily120' && '1' || '0' }}
       AOTC_PROFILE: ${{ inputs.profile && '1' || '0' }}
-      AOTC_DAILY: ${{ inputs.corpus == 'daily120' && '1' || '0' }}
-      AOTC_QQ: ${{ inputs.corpus == 'daily120' && inputs.online && '1' || '0' }}
-      AOTC_QQ_OFFLINE: ${{ (inputs.corpus == 'yingyongbao' || (inputs.corpus == 'daily120' && !inputs.online)) && '1' || '0' }}
-      AOTC_READER: ${{ inputs.corpus == 'koreader' && '1' || '0' }}
+      AOTC_DAILY: ${{ (inputs.corpus || 'android11') == 'daily120' && '1' || '0' }}
+      AOTC_QQ: ${{ (inputs.corpus || 'android11') == 'daily120' && inputs.online && '1' || '0' }}
+      AOTC_QQ_OFFLINE: ${{ ((inputs.corpus || 'android11') == 'yingyongbao' || ((inputs.corpus || 'android11') == 'daily120' && !inputs.online)) && '1' || '0' }}
+      AOTC_READER: ${{ (inputs.corpus || 'android11') == 'koreader' && '1' || '0' }}
       AOTC_QQ_DIALOGS: ${{ inputs.offline_dialogs && '1' || '0' }}
     timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
-        system: ${{ fromJSON((inputs.corpus == 'daily120' || inputs.corpus == 'koreader') && '["36.1","37.0"]' || '["auto"]') }}
-        shard: ${{ fromJSON(inputs.corpus == 'koreader' && '[0]' || inputs.corpus != 'android11' && '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]' || '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]') }}
+        system: ${{ fromJSON(((inputs.corpus || 'android11') == 'daily120' || (inputs.corpus || 'android11') == 'koreader') && '["36.1","37.0"]' || '["auto"]') }}
+        shard: ${{ fromJSON((inputs.corpus || 'android11') == 'koreader' && '[0]' || (inputs.corpus || 'android11') != 'android11' && '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]' || '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]') }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -74,7 +78,7 @@ jobs:
           fi
           cp selection.tsv evidence/
       - name: Build timing probes on a matched sample
-        if: inputs.corpus != 'koreader' && (matrix.shard == 0 || matrix.shard == 1)
+        if: (inputs.corpus || 'android11') != 'koreader' && (matrix.shard == 0 || matrix.shard == 1)
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-34" "build-tools;34.0.0" >bt.log 2>&1 || { tail -c 600 bt.log; exit 1; }
           cd smoke && bash benchmark.sh

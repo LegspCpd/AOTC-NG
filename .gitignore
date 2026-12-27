@@ -7,3 +7,9 @@ __pycache__/
 /tests/store/x86_64/
 /tests/store/selection.tsv
 /tests/store/bench-*.apk
+
+# 本地缓存与临时文件（统一留在项目内，不写 C 盘）
+.cache/
+
+# 本地约束文件（不提交）
+AGENTS.md

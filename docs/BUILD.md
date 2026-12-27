@@ -18,7 +18,7 @@ sha256sum out/libaotc.so out/prebuilt.zip
 
 `prepare_gfx.sh` 校验并准备 volk 和 Vulkan-Headers，编译 8 个着色器并生成最小 SDL 适配层。`build.sh` 同步桥接源码，校验内容，并调用 `rebuild_official_engine.sh`。后者从 NDK 生成 EGL/GLES 接口清单，用 NDK clang 编译核心和桥接层，静态链接 libdeflate，并检查输出的 ELF 文件。详细日志见 `scripts/build.log`。
 
-手动运行[预构建工作流](../.github/workflows/prebuilt.yml)可完成构建、模拟器探针和静态检查。下载 `full-prebuilt` 产物，解压其中的 `prebuilt.zip`。包内的桥接库由本次构建生成，guest 二进制和设备脚本沿用仓库版本。打包会重算清单，保留工作区原文件。在解压目录执行 `sha256sum -c SHA256SUMS` 检查完整性。
+每次推送和拉取请求都会自动运行[预构建工作流](../.github/workflows/prebuilt.yml)，也可手动触发，完成构建、模拟器探针和静态检查。下载 `full-prebuilt` 产物，解压其中的 `prebuilt.zip`。包内的桥接库由本次构建生成，guest 二进制和设备脚本沿用仓库版本。打包会重算清单，保留工作区原文件。在解压目录执行 `sha256sum -c SHA256SUMS` 检查完整性。
 
 ## 提前生成对象
 

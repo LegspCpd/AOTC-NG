@@ -1,6 +1,11 @@
 name: Rebuild and test Android ARM64 bridge
 on:
+  push:
+  pull_request:
   workflow_dispatch:
+concurrency:
+  group: prebuilt-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -25,6 +30,7 @@ jobs:
           clang -std=c11 -Wall -Wextra -Werror -fsanitize=undefined tests/packed_reloc.c -o "$RUNNER_TEMP/packed"
           "$RUNNER_TEMP/packed"
           python3 scripts/test_review.py
+          python3 scripts/review.py --check
           python3 tests/store/test_suite.py
           python3 tests/store/test_call_bench.py
           bash tests/dynamic_memory.sh
@@ -37,10 +43,23 @@ jobs:
           clang -std=gnu2x -Wall -Wextra -Werror -fsanitize=undefined,address -Iengine/src -IScarletNX/src \
             tests/format_args.c engine/src/android/bridge/args.c -o "$RUNNER_TEMP/format-args"
           "$RUNNER_TEMP/format-args"
-          for f in scripts/*.sh engine/src/android/tests/apk/*.sh; do bash -n "$f"; done
+          for f in scripts/*.sh engine/src/android/tests/apk/*.sh tests/*.sh tests/store/*.sh prebuilt/scripts/*.sh; do bash -n "$f"; done
           echo "AOTC_WORK=$PWD" >> "$GITHUB_ENV"
           echo "NDK=$ANDROID_HOME/ndk/26.3.11579264" >> "$GITHUB_ENV"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;26.3.11579264' >sdk.log 2>&1 || { tail -c 900 sdk.log; exit 1; }
+      - name: Run offline Python tests and replays
+        run: |
+          set -euxo pipefail
+          python3 -m pip install --quiet --disable-pip-version-check --break-system-packages pillow
+          python3 tests/store/test_driver.py
+          python3 tests/store/cache_replay.py docs/measurements/cache-6ab92a4.tsv
+          python3 tests/store/suite.py --replay docs/measurements/workloads-117188e.tsv
+          python3 tests/store/suite.py --replay docs/measurements/workloads-27df6ec-matched.tsv
+          python3 tests/store/replay_daily.py --dispatch docs/measurements/daily-7d54892.tsv docs/measurements/daily-27df6ec.tsv --retry docs/measurements/retry-7d54892.tsv docs/measurements/retry-27df6ec.tsv
+          python3 tests/store/call_bench.py --long docs/measurements/calls-cpu-27df6ec.tsv
+          python3 tests/store/call_bench.py --long docs/measurements/calls-cpu-3dc6ce9.tsv
+          python3 tests/store/call_bench.py --long docs/measurements/calls-first-3dc6ce9.tsv
+          python3 tests/store/call_bench.py --long docs/measurements/calls-second-3dc6ce9.tsv
       - name: Build graphics inputs and all engine objects
         run: |
           set -eu
