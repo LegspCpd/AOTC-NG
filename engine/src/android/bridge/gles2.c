@@ -245,7 +245,17 @@ static void g_sample_coverage(CPU* c, Gles2Context* gl) {
     snx_gl_sample_coverage(gl->ctx, F(c, 0), (X(0) & 0xff) != 0);
 }
 static void g_hint(CPU* c, Gles2Context* gl) { snx_gl_hint(gl->ctx, (uint32_t)X(0), (uint32_t)X(1)); }
-static void g_pixel_store(CPU* c, Gles2Context* gl) { snx_gl_pixel_store(gl->ctx, (uint32_t)X(0), (int32_t)X(1)); }
+static void g_pixel_store(CPU* c, Gles2Context* gl) {
+    uint32_t pname = (uint32_t)X(0);
+    int32_t value = (int32_t)X(1);
+    /* the shared layer stores these without checking: GL refuses a negative row length, skip or image height */
+    if (value < 0 && (pname == 0x0d02 || pname == 0x0d03 || pname == 0x0d04 || pname == 0x0cf2 || pname == 0x0cf3 ||
+                      pname == 0x0cf4 || pname == 0x806e || pname == 0x806d)) {
+        gles2_error(gl, GL_INVALID_VALUE_);
+        return;
+    }
+    snx_gl_pixel_store(gl->ctx, pname, value);
+}
 static void g_flush(CPU* c, Gles2Context* gl) {
     (void)c, (void)gl; /* the queue runs what the frame submits in order: nothing waits */
 }

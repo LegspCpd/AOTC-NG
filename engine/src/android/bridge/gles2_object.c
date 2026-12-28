@@ -1211,6 +1211,11 @@ VkSampler gles2_vk_sampler(const G2SamplerState* in, bool integer) {
     bool min_linear = s.min == GL_LINEAR_ || s.min == GL_LINEAR_MIPMAP_NEAREST_ || s.min == GL_LINEAR_MIPMAP_LINEAR_;
     bool mip_linear = s.min == GL_NEAREST_MIPMAP_LINEAR_ || s.min == GL_LINEAR_MIPMAP_LINEAR_;
     float aniso = s.anisotropy > V.props.limits.maxSamplerAnisotropy ? V.props.limits.maxSamplerAnisotropy : s.anisotropy;
+    /* Vulkan wants minLod <= maxLod and neither NaN; GL lets the guest set them the other way round */
+    float min_lod = mipmapped && s.min_lod > 0 ? s.min_lod : 0;
+    float max_lod = mipmapped && s.max_lod > 0 ? s.max_lod : 0;
+    if (!mipmapped) max_lod = 0.25f;
+    if (min_lod > max_lod) min_lod = max_lod;
     static const VkCompareOp ops[8] = {VK_COMPARE_OP_NEVER,   VK_COMPARE_OP_LESS,      VK_COMPARE_OP_EQUAL,
                                        VK_COMPARE_OP_LESS_OR_EQUAL, VK_COMPARE_OP_GREATER, VK_COMPARE_OP_NOT_EQUAL,
                                        VK_COMPARE_OP_GREATER_OR_EQUAL, VK_COMPARE_OP_ALWAYS};
@@ -1227,8 +1232,8 @@ VkSampler gles2_vk_sampler(const G2SamplerState* in, bool integer) {
         .compareEnable = s.compare_mode == GL_COMPARE_REF_TO_TEXTURE_,
         .compareOp = ops[(s.compare_func - 0x0200) & 7],
         /* a sampler without mipmaps reads the base level: Vulkan's lod clamp of 0.25 keeps its min and mag filters */
-        .minLod = mipmapped ? (s.min_lod < 0 ? 0 : s.min_lod) : 0,
-        .maxLod = mipmapped ? (s.max_lod < 0 ? 0 : s.max_lod) : 0.25f,
+        .minLod = min_lod,
+        .maxLod = max_lod,
         .borderColor = integer ? VK_BORDER_COLOR_INT_TRANSPARENT_BLACK : VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK};
     VkSampler sampler = VK_NULL_HANDLE;
     if (V.vk.vkCreateSampler(V.device, &info, NULL, &sampler) != VK_SUCCESS) return VK_NULL_HANDLE;
