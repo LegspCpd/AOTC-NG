@@ -61,6 +61,9 @@ def validate(rows, mutable=False, balanced=False):
 
 
 def extract(api, log, digests, mutable=False, balanced=False, objects=None):
+    bad_clock = re.search(r"AotcProbe: (?:CALL|MUTABLE)_CLOCK_INVALID [^\r\n]+", log)
+    if bad_clock:
+        raise ValueError(f"invalid APK benchmark clock {api}: {bad_clock[0]}")
     host = re.search(r"Model name:\s+([^\r\n]+)", log)
     runs = list(re.finditer(r"CALL_BEGIN (reference|current)\r?\n(.*?)CALL_END \1\b", log, re.S))
     if not host or len(runs) != (4 if balanced else 2) or len({m[1] for m in runs}) != 2:
@@ -98,6 +101,19 @@ def extract(api, log, digests, mutable=False, balanced=False, objects=None):
             if sample[8]:
                 row["thread_ns"] = int(sample[8])
             yield row
+
+
+def validate_objects(objects):
+    """Every run must produce the same object set, and each object the same digest."""
+    runs, digests = {}, {}
+    for api, build, order, digest, name, sha in objects:
+        runs.setdefault((api, order), set()).add(name)
+        if digests.setdefault(name, sha) != sha:
+            raise ValueError(f"object {name} has an inconsistent digest")
+    names = set().union(*runs.values()) if runs else set()
+    for run, present in runs.items():
+        if present != names:
+            raise ValueError(f"different object set in {run}")
 
 
 def summarize(rows, mutable=False, balanced=False):
@@ -145,6 +161,8 @@ def main():
         objects = [] if args.objects else None
         rows = [r for api, path in zip(("36.1", "37.0"), args.logs)
                 for r in extract(api, path.read_text(encoding="utf8"), digests, args.mutable, args.long, objects)]
+        if objects is not None:
+            validate_objects(objects)
         summarize(rows, args.mutable, args.long)
         with args.table.open("w", newline="", encoding="utf8") as out:
             fields = FIELDS + ["words", "first_ns"] if args.mutable else FIELDS

@@ -1,4 +1,5 @@
 """Offline checks for the store driver. No emulator or account needed."""
+import contextlib
 import csv
 import hashlib
 import io
@@ -18,6 +19,8 @@ import prepare
 import prepare_pair
 import fetch_qq
 import daily_matrix
+import interactions
+import navigation
 import replay_daily
 import reader
 import fault_cluster
@@ -361,6 +364,15 @@ class DriverTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             fetch_qq.manifest(True, "com.typo")
 
+    def test_transient_tls_failure_retries_without_disabling_verification(self):
+        url = "https://imtt.dd.qq.com/test.apk"
+        with TemporaryDirectory() as tmp, patch.object(fetch_qq.subprocess, "run") as run:
+            run.side_effect = [CompletedProcess([], 35, stdout="000"), CompletedProcess([], 0, stdout="200")]
+            self.assertIsNone(fetch_qq.download(url, Path(tmp, "payload")))
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_args_list[0], run.call_args_list[1])
+            self.assertNotIn("--insecure", run.call_args.args[0])
+
     def test_temporary_redirect_retries_only_the_original_url(self):
         url = "https://imtt.dd.qq.com/test.apk"
         with TemporaryDirectory() as tmp, patch("time.sleep"), patch.object(fetch_qq.subprocess, "run") as run:
@@ -663,8 +675,8 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(status, "lost-focus")
         self.assertEqual(row["actions"], [])
         commands = [call.args[0] for call in shell.call_args_list]
-        self.assertEqual(sum(cmd.startswith("uiautomator dump") for cmd in commands), 2)
-        self.assertTrue(all(cmd.startswith(("uiautomator dump", "pidof ", "dumpsys window ")) for cmd in commands))
+        self.assertEqual(sum(cmd.startswith(": > /data/local/tmp/aotc-ui.xml && uiautomator dump") for cmd in commands), 2)
+        self.assertTrue(all(cmd.startswith((": > /data/local/tmp/aotc-ui.xml && uiautomator dump", "pidof ", "dumpsys window ")) for cmd in commands))
 
     def test_transient_focus_retries_only_in_the_original_process(self):
         for pid, focus, dumps in (("7", "mCurrentFocus=null", 4), ("7", " another.app/.Login", 1),
@@ -674,7 +686,7 @@ class DriverTest(unittest.TestCase):
                     return pid
                 if cmd.startswith("dumpsys window "):
                     return focus
-                self.assertTrue(cmd.startswith("uiautomator dump"))
+                self.assertTrue(cmd.startswith(": > /data/local/tmp/aotc-ui.xml && uiautomator dump"))
                 return "<hierarchy/>"
             with TemporaryDirectory() as folder, patch("time.sleep"), patch.object(drive, "sh", side_effect=sh) as shell, \
                     patch.object(drive, "foreground", return_value=False), \
@@ -682,7 +694,7 @@ class DriverTest(unittest.TestCase):
                 row = {"package": "org.test"}
                 status = yingyongbao.exercise(row, Path(folder), "org.test/.Main", ["7"])
             self.assertEqual(status, "lost-focus")
-            self.assertEqual(sum(c.args[0].startswith("uiautomator dump") for c in shell.call_args_list), dumps)
+            self.assertEqual(sum(c.args[0].startswith(": > /data/local/tmp/aotc-ui.xml && uiautomator dump") for c in shell.call_args_list), dumps)
             if pid != "7":
                 deny.assert_not_called()
 
@@ -797,7 +809,10 @@ class DriverTest(unittest.TestCase):
             path.parent.mkdir(parents=True)
             rows = [dict(mode="aotc", package="a", status="unavailable"),
                     dict(mode="aotc", package="b", status="left-app", tapped=True,
-                         tap=["scroll", 1, 2, 3, 4]),
+                         tap=["scroll", 1, 2, 3, 4],
+                         failures=["E aotc-fatal: NO_CODE outside guest text: " + value for value in (
+                             "libart.so+0x923290 (symbol) LR=0x20", "libart.so+0x923290",
+                             "/data/private.so+0x1", "bad.so+0x123xyz", "libart.so+0x94afd0 (other)")]),
                     dict(mode="aotc", package="c", status="observed", tapped=True,
                          tap=["Settings", 10, 20], missing=["regcomp"],
                          failures=["E aotc-fatal: NO_CODE libtest.so+0x42 LR=0x10"],
@@ -810,12 +825,254 @@ class DriverTest(unittest.TestCase):
             self.assertNotIn("backend_calls", records["aotc", "a", "-"])
             app = records["aotc", "c", "-"]
             self.assertEqual(app["bridge_errors"], "NO_CODE libtest.so+0x42")
+            self.assertNotIn("platform_misses", app)
+            host = records["aotc", "b", "-"]
+            self.assertEqual(host["bridge_errors"], "NO_CODE")
+            self.assertEqual(host["platform_misses"], "libart.so+0x923290,libart.so+0x94afd0")
             self.assertEqual((app["backend_calls"], app["object_hits"], app["dispatch_entries"],
                               app["translation_ms"], app["missing_imports"]), (2, 1, 49, 1.7, "regcomp"))
             with path.open("a") as out:
                 print(json.dumps(rows[2]), file=out)
             with self.assertRaises(ValueError):
                 report.read_results(Path(root))
+
+    def test_secure_window_reads_consent_labels_without_screenshot(self):
+        pkg = "com.baidu.video"
+        prompt = [["欢迎使用百搜视频", 539, 735], ["不同意并退出应用", 539, 1018], ["同意并继续", 539, 1096]]
+        with TemporaryDirectory() as root, contextlib.chdir(root):
+            abi = Path("arm64-v8a")
+            abi.mkdir()
+            (abi / (pkg + ".apk")).write_bytes(b"")
+            folder = Path(root) / "evidence"
+            folder.mkdir()
+            (folder / "labels.json").write_text(json.dumps(prompt, ensure_ascii=False))
+
+            def shell(command, **kw):
+                if command.startswith("dumpsys package "):
+                    return "primaryCpuAbi=arm64-v8a"
+                if command.startswith("cmd package resolve-activity "):
+                    return pkg + "/.WelcomeActivity"
+                if command.startswith("grep -E "):
+                    return "/data/app/x/lib/arm64/libfoo.so"
+                if command.startswith("pidof "):
+                    return "41"
+                return ""
+
+            with patch.object(drive, "ABI", "arm64-v8a", create=True), \
+                    patch.object(drive, "MODE", "aotc", create=True), \
+                    patch.object(drive, "adb", return_value="Success"), \
+                    patch.object(drive, "sh", side_effect=shell) as sh, \
+                    patch.object(drive, "launch", return_value=1554), \
+                    patch.object(drive, "foreground", return_value=True), \
+                    patch.object(drive, "app_pids", return_value=["41"]), \
+                    patch.object(drive, "target", return_value=("同意并继续", 539, 1096)), \
+                    patch.object(drive, "labels", return_value=[("电视剧", 107, 907), ("电影", 324, 907)]), \
+                    patch("time.sleep"):
+                row = {"package": pkg}
+                status = drive.exercise(row, folder)
+        self.assertEqual(status, "no-screenshot")
+        self.assertEqual(row["tap"], ("同意并继续", 539, 1096))
+        self.assertTrue(row["tapped"])
+        self.assertTrue(row["same_process"])
+        self.assertEqual((row["new_labels"], row["removed_labels"]), (2, 3))
+        self.assertIn("input tap 539 1096", [call.args[0] for call in sh.call_args_list])
+
+
+class NavigationTest(unittest.TestCase):
+    pkg = "cn.missevan"
+    route = navigation.ROUTES[pkg, "6.8.4"]
+
+    def tabs(self, selected="新人", extra=""):
+        attrs = 'package="cn.missevan" enabled="true"'
+        def tab(label):
+            state = str(selected == label).lower()
+            return (f'<node {attrs} clickable="true" bounds="[3,8][120,140]"><node {attrs}>'
+                    f'<node {attrs} text="{label}" resource-id="cn.missevan:id/tv_tab" '
+                    f'selected="{state}" bounds="[6,18][106,70]"/>{extra}</node></node>')
+        return "<hierarchy>" + "".join(map(tab, ("新人", "发现", "广播剧"))) + "</hierarchy>"
+
+    def test_only_known_splash_pages_extend_the_wait(self):
+        self.assertTrue(navigation.loading("com.shuqi.controller", ["数据升级中...", "书旗小说"]))
+        self.assertTrue(navigation.loading("cn.etouch.ecalendar", ["初始化本地数据"]))
+        self.assertFalse(navigation.loading(self.pkg, ["初始化本地数据"]))
+        self.assertFalse(navigation.loading("cn.etouch.ecalendar", ["获取验证码"]))
+
+    def test_nested_tabs_and_sequence(self):
+        def choose(xml, previous):
+            return navigation.choose(xml, self.pkg, self.route, previous)
+        self.assertEqual(choose(self.tabs(), []), ("feature", "发现", 56, 44))
+        first = dict(role="feature", label="发现", verified=True)
+        self.assertIsNone(choose(self.tabs("发现"), []))
+        self.assertIsNone(choose(self.tabs(), [first]))
+        self.assertIsNone(choose(self.tabs("发现"), [dict(first, verified=False)]))
+        self.assertEqual(choose(self.tabs("发现"), [first])[1], "广播剧")
+        self.assertIsNone(choose(self.tabs("广播剧"), [first, dict(first, label="广播剧")]))
+
+    def test_ambiguous_or_unsafe_container(self):
+        for xml in ("TIMEOUT", self.tabs().replace("新人", "发现"),
+                    self.tabs().replace("tv_tab", "other"),
+                    self.tabs().replace('enabled="true"', 'enabled="false"'),
+                    self.tabs().replace('text="发现"', 'text="发现" visible-to-user="false"'),
+                    self.tabs().replace('text="发现"', 'text="发现" checkable="true"'),
+                    self.tabs().replace("106,70", "900,70"),
+                    self.tabs(extra='<node package="cn.missevan" text="登录"/>'),
+                    self.tabs(extra='<node package="cn.missevan" clickable="true"/>'),
+                    self.tabs(extra='<node package="another.app"/>')):
+            self.assertIsNone(navigation.choose(xml, self.pkg, self.route, []))
+
+    def test_after_tap_waits_only_for_transient_windows_in_same_process(self):
+        from unittest.mock import Mock
+        own = "mCurrentFocus=Window{42 u0 cn.missevan/.Main}"
+        prompt = "mCurrentFocus=Window{13 u0 com.google.android.permissioncontroller/.Act}"
+        for replies, expected, denials in (
+                (["7", prompt, "7", "mCurrentFocus=null", "7", own, "7"], True, 1),
+                (["7", " another.app/.Login"], False, 0),
+                (["7", own, "8"], False, 0),
+                (["8"], False, 0),
+                (["7", "mCurrentFocus=null"] * 5, False, 0)):
+            shell, deny = Mock(side_effect=replies), Mock(return_value=True)
+            with patch("time.sleep"):
+                result = yingyongbao.return_after_tap(shell, lambda pkg: True, self.pkg, ["7"], deny, True)
+            self.assertIs(result, expected)
+            self.assertEqual(deny.call_count, denials)
+
+    def test_exercise_requires_a_stable_target_and_two_real_transitions(self):
+        for moved, expected in ((False, [True, True]), (True, [])):
+            states = iter([self.tabs(), self.tabs("发现" if moved else "新人"), self.tabs("发现"),
+                           self.tabs("发现"), self.tabs("发现"), self.tabs("广播剧")])
+            def sh(cmd, **kw):
+                if cmd.startswith("pidof "):
+                    return "7"
+                if cmd.startswith("dumpsys window "):
+                    return "mCurrentFocus=Window{42 u0 cn.missevan/.Main}"
+                if cmd.startswith(": > /data/local/tmp/aotc-ui.xml && uiautomator dump"):
+                    return next(states, "<hierarchy/>")
+                if cmd.startswith("input tap"):
+                    self.assertFalse(moved)
+                    return ""
+                self.assertEqual(cmd, "input keyevent KEYCODE_HOME")
+                return "stop after navigation"
+            with TemporaryDirectory() as folder, patch("time.sleep"), patch.object(drive, "sh", side_effect=sh), \
+                    patch.object(drive, "foreground", return_value=True), patch.object(drive, "shot"), \
+                    patch.object(drive, "changed_pixels", return_value=0):
+                row = dict(package=self.pkg, version="6.8.4")
+                status = yingyongbao.exercise(row, Path(folder), self.pkg + "/.Main", ["7"])
+            self.assertEqual(status, "home-failed")
+            self.assertEqual([a["verified"] for a in row["actions"]], expected)
+            self.assertFalse(row.get("feature_changed"))
+
+
+class InteractionTest(unittest.TestCase):
+    row = dict(package="app", version="1", shard="store-0", tapped=True, feature_changed=False,
+               recovered=True, arm64_executed=True, listening_pass=False, translation_pass=False)
+
+    def test_control_roles_and_missing_after_frame(self):
+        for role, label in (("privacy", "同意"), ("guest", "Skip"), ("dismiss", "Cancel"), ("retry", "Try again")):
+            flags = interactions.classify(self.row, [[role, label, 1]])
+            self.assertIn("any_change", flags)
+            self.assertNotIn("feature", flags)
+        events = [["privacy", "同意", 1], ["feature", "发现", None], ["feature", "精选", 0.01999]]
+        flags = interactions.classify(self.row, events)
+        self.assertIn("feature", flags)
+        self.assertIn("unmeasured", flags)
+        self.assertNotIn("feature_change", flags)
+
+    def test_change_and_resume_must_be_in_the_same_assignment(self):
+        row = dict(self.row, feature_changed=True)
+        events = [["feature", "发现", 0.02]]
+        flags = interactions.classify(row, events)
+        self.assertIn("change_arm64_resume", flags)
+        self.assertNotIn("listening_pass", flags)
+        for field in ("recovered", "arm64_executed"):
+            failed = interactions.classify(dict(row, **{field: False}), events)
+            self.assertNotIn("change_arm64_resume", failed)
+        by_key = {("36", "a"): flags, ("37", "a"): failed, ("36", "b"): flags, ("37", "b"): flags}
+        self.assertEqual(list(map(len, interactions.groups(by_key, "change_arm64_resume"))), [2, 1, 2, 1])
+
+    def test_reject_inconsistent_or_invalid_actions(self):
+        for events in ([], [["feature", "同意", 0]], [["feature", "发现", 0.5]],
+                       [["feature", "发现", True]], [["guest", "Skip", float("nan")]],
+                       [["guest", "Skip", -1]], [["unknown", "Skip", None]]):
+            with self.assertRaises(ValueError):
+                interactions.classify(self.row, events)
+
+    def test_transition_is_independent_of_pixels_and_core_tasks(self):
+        row = dict(self.row, package="cn.missevan", version="6.8.4")
+        events = [["feature", "发现", 0, True], ["feature", "广播剧", 0.01, True]]
+        flags = interactions.classify(row, events)
+        self.assertIn("route_arm64_resume", flags)
+        self.assertNotIn("feature_change", flags)
+        self.assertNotIn("listening_pass", flags)
+        self.assertNotIn("route_arm64_resume", interactions.classify(row, events[:1]))
+        self.assertNotIn("route_arm64_resume", interactions.classify(dict(row, recovered=False), events))
+        for invalid in (events[::-1], [events[0], events[0]], [["feature", "发现", None, True]],
+                        [["feature", "发现", 0, False], events[1]]):
+            with self.assertRaises(ValueError):
+                interactions.classify(row, invalid)
+
+    def test_filter_requires_mixed_input_selected_style_and_matching_works(self):
+        package, version = navigation.CALLIGRAPHY
+        row = dict(self.row, package=package, version=version)
+        events = [["feature", label, 0, True] for label in ("发现", "精选", "楷")]
+        for counts in ([], [2, 1, 3, 3], [5, 3, 1, 1], [5, 3, 3, 2], [2, 3, 3, 3], [5, 3, True, True]):
+            with self.assertRaises(ValueError):
+                interactions.classify(row, events[:-1] + [[*events[-1], counts]])
+        events[-1].append([5, 3, 4, 4])
+        self.assertIn("kaishu_filter_pass", interactions.classify(row, events))
+        self.assertNotIn("kaishu_filter_pass", interactions.classify(dict(row, arm64_executed=False), events))
+        events[-1][3] = False
+        self.assertNotIn("kaishu_filter_pass", interactions.classify(row, events))
+
+    def test_action_replay_requires_exact_coverage(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "actions.tsv"
+            key = ("36", "app")
+            event = [*key, "1", "store-0", json.dumps([["feature", "发现", 0]])]
+            for records in ([event], [], [event, event], [[*key, "2", *event[3:]]]):
+                with path.open("w", newline="") as out:
+                    csv.writer(out, delimiter="\t").writerows([interactions.HEADER, *records])
+                if records == [event]:
+                    self.assertIn("feature", interactions.replay(path, {key: self.row})[key])
+                else:
+                    with self.assertRaises(ValueError):
+                        interactions.replay(path, {key: self.row})
+
+
+class BilibiliTabsTest(unittest.TestCase):
+    pkg, version = navigation.BILIBILI
+    route = navigation.ROUTES[pkg, version]
+
+    def page(self, active):
+        def tab(name, index):
+            selected = "true" if active == name else "false"
+            attrs = f'package="{self.pkg}" enabled="true" selected="{selected}"'
+            box = "[8,119][149,182]" if index == 1 else "[149,119][291,182]"
+            title = "[33,134][129,167]" if index == 1 else "[169,136][271,166]"
+            return (f'<node {attrs} content-desc="{name},5之{index},标签" clickable="true" bounds="{box}">'
+                    f'<node {attrs} resource-id="{self.pkg}:id/tab_title" clickable="false" '
+                    f'text="{name}" bounds="{title}"/></node>')
+        home = f'<node package="{self.pkg}" enabled="true" text="Home"/>'
+        return "<hierarchy>" + home + tab("For You", 1) + tab("Trending", 2) + "</hierarchy>"
+
+    def test_checked_round_trip(self):
+        first, second = self.page("For You"), self.page("Trending")
+        self.assertEqual(navigation.choose(first, self.pkg, self.route, []), ("feature", "Trending", 220, 151))
+        history = [dict(role="feature", label="Trending", verified=True)]
+        self.assertIsNone(navigation.choose(first, self.pkg, self.route, history))
+        self.assertEqual(navigation.choose(second, self.pkg, self.route, history), ("feature", "For You", 81, 150))
+        self.assertTrue(navigation.arrived(navigation.screen(first, self.pkg)[0], self.pkg, self.route[-1]))
+
+    def test_transient_and_ambiguous_targets(self):
+        xml = self.page("For You")
+        banner = f'<node package="{self.pkg}" enabled="true" text="AI translation enabled based on system language."/>'
+        birthday = f'<node package="{self.pkg}" enabled="true" text="When\'s your birthday?"/>'
+        for bad in (xml.replace("</hierarchy>", banner + "</hierarchy>"),
+                    xml.replace("</hierarchy>", birthday + "</hierarchy>"),
+                    xml.replace("Trending,5之2,标签", "Settings"), xml.replace("tab_title", "tab_text"),
+                    xml.replace('selected="false"', 'selected="true"', 1),
+                    xml.replace('selected="false"', 'selected="true"'),
+                    xml.replace("/></node>", '/><node text="Other"/></node>')):
+            self.assertIsNone(navigation.choose(bad, self.pkg, self.route, []))
 
 
 if __name__ == "__main__":

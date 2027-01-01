@@ -61,6 +61,19 @@ class PairedCalls(unittest.TestCase):
             list(bench.extract("36.1", data, digests, objects=objects))
         self.assertEqual(len(objects), 4)
 
+    def test_object_digest_consistency(self):
+        base = [("36.1", "current", 1, "d", "a.x64.objs", "a" * 64),
+                ("36.1", "current", 1, "d", "b.x64.objs", "b" * 64),
+                ("36.1", "reference", 2, "d", "a.x64.objs", "a" * 64),
+                ("36.1", "reference", 2, "d", "b.x64.objs", "b" * 64)]
+        bench.validate_objects(base)
+        bad_digest = [base[0], base[1], (*base[2][:5], "c" * 64), base[3]]
+        with self.assertRaisesRegex(ValueError, "inconsistent digest"):
+            bench.validate_objects(bad_digest)
+        with self.assertRaisesRegex(ValueError, "different object set"):
+            bench.validate_objects([("36.1", "current", 1, "d", "a.x64.objs", "a" * 64),
+                                    ("36.1", "current", 2, "d", "b.x64.objs", "b" * 64)])
+
     def test_wrong_reference_or_failed_guest(self):
         for bad in (log().replace("a" * 64, "c" * 64), log().replace("PASS", "FAIL", 1),
                     log().replace("CALL_END current", "")):
@@ -80,6 +93,28 @@ class PairedCalls(unittest.TestCase):
                     data.replace("first_ns=560", "first_ns=0", 1)):
             with self.assertRaises(ValueError):
                 bench.validate(self.extract(bad, True), True)
+
+    def test_invalid_clock_keeps_raw_evidence_even_without_end_marker(self):
+        signals = (
+            "CALL_CLOCK_INVALID phase=5 round=13 slot=2 pair=0 count=50000 value=350013 "
+            "wall_begin=100 wall_end=200 cpu_begin=90 cpu_end=90",
+            "MUTABLE_CLOCK_INVALID round=0 words=96 count=500 first=96 value=48000 "
+            "wall_begin=100 wall_ready=100 wall_end=200",
+        )
+        for signal in signals:
+            with self.subTest(signal=signal):
+                marker = f"AotcProbe: {signal}"
+                complete = log(True).replace("CALL_END current", marker + "\nCALL_END current")
+                for data in (complete, complete.split("CALL_END current", 1)[0]):
+                    with self.assertRaisesRegex(ValueError, "invalid APK benchmark clock") as caught:
+                        self.extract(data, True)
+                    self.assertIn(marker, str(caught.exception))
+
+    def test_smoke_passes_are_not_benchmark_samples(self):
+        smoke = "\n".join(line for line in log(True).splitlines()
+                          if "AotcProbe: CALL " not in line and "AotcProbe: MUTABLE " not in line)
+        with self.assertRaisesRegex(ValueError, "missing 336 samples"):
+            bench.validate(self.extract(smoke, True), True)
 
     def test_incomplete_or_repeated(self):
         rows = self.extract(log())

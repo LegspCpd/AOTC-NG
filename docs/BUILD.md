@@ -35,6 +35,12 @@ sha256sum out/libaotc.so out/prebuilt.zip
 
 构建时 [jni_calls.py](../scripts/jni_calls.py) 读取 NDK Clang 的 C 语法树，为固定签名生成类型匹配的调用。浮点参数走对应寄存器。变参和 `va_list` 调用仍先转换到 A 形式。[表校验](../tests/jni_table.py)核对 JNI 1.6 的 233 个槽位。生成文件只存在于构建树。
 
+## PR 自动检查
+
+面向 `main` 的 PR 在创建、重新打开或推送新提交时触发 [PR Checks](../.github/workflows/pr-check.yml)，也可手动运行。五个任务并行检查源码与工作流、预构建包和系统配置、启用 ASan/UBSan 的宿主 C 测试、Python 离线回归测试，以及临时目录中的安装与恢复。新提交会取消同一 PR 的旧运行。结果见 Actions 摘要。ShellCheck 警告和[审查清单](review/README.md)不一致只作提醒；脚本语法错误、ShellCheck 错误或工具运行失败会使源码检查失败。工作流不会自动改写清单或合并 PR。
+
+检查需要联网获取 actionlint 和 Pillow，但不下载商店 APK，也不连接设备。依赖 ScarletNX 的格式化参数测试、完整 NDK 构建和模拟器探针仍由[手动预构建工作流](../.github/workflows/prebuilt.yml)执行。
+
 ## 分层检查
 
 前两项检查库路由和安装回退逻辑，使用临时目录模拟设备文件系统。最后一项需要 JDK 17、Android SDK 平台 34、Build Tools 34.0.0、`zip` 和一台已启动的 x86-64 测试模拟器。设置 `ANDROID_HOME`，确保能从 PATH 调用 `adb`。可将最后一行的参数替换为 `prebuilt/libaotc.so`。
@@ -42,10 +48,12 @@ sha256sum out/libaotc.so out/prebuilt.zip
 ```bash
 python3 scripts/verify_logic.py
 bash tests/device-fixture.sh
-bash engine/src/android/tests/apk/run.sh out/libaotc.so
+bash engine/src/android/tests/apk/run.sh out/libaotc.so --smoke
 ```
 
-探针启动六个独立进程。先验证空缓存下 `load-only` 拒绝启动，再验证 `prepare` 生成对象且来宾执行次数为 0。之后的 `load-only`、默认 `hybrid` 和 `static` 都必须复用四个对象，常规调用无补编。仅混合模式额外跳到函数中间的未发布入口，首次补编返回 42，再次调用复用结果。日志必须出现 `hybrid fills=1 reused=1`。最后一个进程显式选择 `hybrid`，在不启用诊断的条件下运行四种方向的调用基准。测试结束后卸载 APK。
+`--smoke` 启动七个独立进程。先验证空缓存下 `load-only` 拒绝启动，再验证 `prepare` 生成对象且来宾执行次数为 0。之后的 `load-only`、默认 `hybrid` 和 `static` 都必须复用缓存对象，常规调用无补编。默认 `hybrid` 额外跳到函数中间的未发布入口，首次补编返回 42，再次调用复用结果，日志必须出现 `hybrid fills=1 reused=1`。后两次启动检查四种 AOT/JIT 调用方向和可写代码页，仍校验计算结果和分派计数，但不读取基准时钟、不输出性能样本。测试结束后卸载 APK。
+
+需要计时时传 `--benchmark`（每轮 5 万次调用）或 `--long-benchmark`（每轮 200 万次调用）。两者用于版本对照，跳过默认 `hybrid` 的版本专属计数检查；不传选项则保留原有流程（全部阶段，短计时）。基准时钟读数为零或未递增时，探针输出原始读数（`CALL_CLOCK_INVALID` 或 `MUTABLE_CLOCK_INVALID`）并返回失败；失败运行不纳入性能统计。
 
 当输入的桥接库与 `aotc-prepare` 位于同一目录时，脚本还会在独立的临时缓存中连续运行四次预编译。第三次前会截断其中一个文件。应依次看到 4、0、1、0 次编译，命中数为 0、4、3、4，全部满足 `misses=0 guest=0`。
 
